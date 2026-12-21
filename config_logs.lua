@@ -1,0 +1,3 @@
+LogsConfig = {
+    Webhook = '',
+}
