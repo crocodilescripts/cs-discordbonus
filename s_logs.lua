@@ -15,7 +15,7 @@ end
 function CsPlayer(src)
     src = tonumber(src)
     if not src or src <= 0 then return 'console' end
-    local text = ('%s [%d]'):format(GetPlayerName(src) or '?', src)
+    local text = ('%s [%d]'):format(((GetPlayerName(src) or '?'):gsub('[%[%]%(%)%*_~|>`]', '\\%0')), src)
     if not core then
         local ok, result = pcall(function() return exports['qb-core']:GetCoreObject() end)
         if ok then core = result end

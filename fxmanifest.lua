@@ -8,7 +8,7 @@ node_version '22'                                       -- the Discord part runs
 author 'byCrocodile'                                    -- author
 license 'CC-BY-NC-4.0'
 description 'Payday bonus for the Discord server tag and a Discord custom status'
-version '1.1.0'                                         -- script version
+version '1.1.1'                                         -- script version
 
 shared_script 'config.lua'
 client_script 'client/client.lua'

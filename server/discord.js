@@ -11,11 +11,12 @@ let STATUSES = [];
 let stopped = false, gatewayFailed = false;
 
 const INTENTS = (1 << 0) | (1 << 1) | (1 << 8);
+let attempts = 0;
 let ws = null, hbTimer = null, retryTimer = null, seq = null, sessionId = null, resumeUrl = null, acked = true, ready = false;
 const waiting = new Map();
 
 const send = (op, d) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ op, d })); };
-const discordIdOf = (src) => { const id = GetPlayerIdentifierByType(String(src), 'discord'); return id ? id.slice(8) : null; };
+const discordIdOf = (src) => { const id = GetPlayerIdentifierByType(String(src), 'discord'); const raw = id ? id.slice(8) : null; return raw && /^\d{17,20}$/.test(raw) ? raw : null; };
 
 async function hasTag(discordId, tries = 2) {
   try {
@@ -92,8 +93,8 @@ function connect(resume) {
         setTimeout(() => { try { ws.close(4000); } catch (e) {} }, 2000);
         break;
       case 0:
-        if (m.t === 'READY') { sessionId = m.d.session_id; resumeUrl = m.d.resume_gateway_url; ready = true; log('connected as ' + m.d.user.username); }
-        else if (m.t === 'RESUMED') ready = true;
+        if (m.t === 'READY') { sessionId = m.d.session_id; resumeUrl = m.d.resume_gateway_url; ready = true; attempts = 0; log('connected as ' + m.d.user.username); }
+        else if (m.t === 'RESUMED') { ready = true; attempts = 0; }
         else if (m.t === 'GUILD_MEMBERS_CHUNK') {
           const job = waiting.get(m.d.nonce);
           if (!job) break;
@@ -113,7 +114,9 @@ function connect(resume) {
     if (ev.code === 4010 || ev.code === 4011 || ev.code === 4012 || ev.code === 4013) return warn('Gateway error ' + ev.code);
     const canResume = !!sessionId && ev.code !== 4007 && ev.code !== 4009;
     if (!canResume) { sessionId = null; seq = null; }
-    retryTimer = setTimeout(() => connect(canResume), 5000);
+    attempts++;
+    const delay = Math.min(300000, 5000 * 2 ** Math.min(attempts - 1, 6)) + Math.floor(Math.random() * 2000);
+    retryTimer = setTimeout(() => connect(canResume), delay);
   };
   ws.onerror = () => {};
 }
@@ -121,7 +124,7 @@ function connect(resume) {
 exports('setup', (tagText, statusTexts) => {
   if (GetInvokingResource() && GetInvokingResource() !== RES) return false;
   TAG = String(tagText || '').toUpperCase();
-  STATUSES = Object.values(statusTexts || {}).map((s) => String(s).toLowerCase());
+  STATUSES = Object.values(statusTexts || {}).map((s) => String(s).toLowerCase().trim()).filter((s) => s.length > 0);
   if (!TOKEN || !GUILD) { warn('Set cs_discord_token and cs_discord_guild in server.cfg: the bonus is disabled.'); return false; }
   if (!TAG && !STATUSES.length) return warn('Both bonuses are off in config.lua.') || false;
   if (STATUSES.length) {
@@ -137,8 +140,8 @@ exports('check', (sources) => {
   if (busy || (!TAG && !STATUSES.length) || !TOKEN || !GUILD) return false;
   if (STATUSES.length && ws && !ready && !gatewayFailed) return false;
   busy = true;
+  const list = [];
   (async () => {
-    const list = [];
     const seen = new Set();
     for (const src of Object.values(sources || {})) {
       const id = discordIdOf(src);
@@ -161,7 +164,7 @@ exports('check', (sources) => {
     }
     busy = false;
     emit('cs-discordbonus:checked', out);
-  })().catch(() => { busy = false; });
+  })().catch(() => { busy = false; emit('cs-discordbonus:checked', list.map((x) => ({ src: x.src, failed: true }))); });
   return true;
 });
 
