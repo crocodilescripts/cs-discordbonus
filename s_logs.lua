@@ -12,6 +12,29 @@ local function pump()
     end, 'POST', queue[1], { ['Content-Type'] = 'application/json' })
 end
 
+local known, asking, hasStatic = {}, {}, nil
+
+function CsLearnId(cid)
+    if type(cid) ~= 'string' or known[cid] or asking[cid] or GetResourceState('oxmysql') ~= 'started' then return end
+    asking[cid] = true
+    CreateThread(function()
+        pcall(function()
+            local db = exports.oxmysql
+            if hasStatic == nil then
+                hasStatic = db:scalar_async("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'cs_player_ids'") ~= nil
+            end
+            local join = hasStatic and 'LEFT JOIN cs_player_ids s ON s.license = p.license' or ''
+            known[cid] = db:scalar_async(('SELECT %s FROM players p %s WHERE p.citizenid = ?'):format(hasStatic and 'COALESCE(s.id, p.id)' or 'p.id', join), { cid })
+        end)
+        asking[cid] = nil
+    end)
+end
+
+AddEventHandler('QBCore:Server:PlayerLoaded', function(player)
+    local data = player and player.PlayerData
+    if data then CsLearnId(data.citizenid) end
+end)
+
 function CsPlayer(src)
     src = tonumber(src)
     if not src or src <= 0 then return 'console' end
@@ -21,7 +44,11 @@ function CsPlayer(src)
         if ok then core = result end
     end
     local player = core and core.Functions.GetPlayer(src)
-    if player then text = text .. ' ' .. player.PlayerData.citizenid end
+    if player then
+        local cid = player.PlayerData.citizenid
+        CsLearnId(cid)
+        text = text .. ' ID ' .. tostring(known[cid] or '-')
+    end
     local discord = GetPlayerIdentifierByType(src, 'discord')
     if discord then text = text .. ' <@' .. discord:gsub('discord:', '') .. '>' end
     return text
