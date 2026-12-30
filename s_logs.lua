@@ -61,7 +61,7 @@ end
 function CsLog(title, src, details, color)
     if not LogsConfig or not LogsConfig.Webhook or LogsConfig.Webhook == '' or #queue > 200 then return end
     local lines = {}
-    if src then lines[#lines + 1] = '**Player:** ' .. CsPlayer(src) end
+    if src then lines[#lines + 1] = ('**%s:** %s'):format(LogWord and LogWord('Player') or 'Player', CsPlayer(src)) end
     for _, pair in ipairs(details or {}) do
         lines[#lines + 1] = ('**%s:** %s'):format(pair[1], tostring(pair[2]))
     end
