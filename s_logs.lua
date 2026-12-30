@@ -1,14 +1,18 @@
 local queue, busy, core = {}, false, nil
 
+local after = 0
+
 local function pump()
-    if busy or #queue == 0 then return end
+    if busy or #queue == 0 or os.time() < after then return end
     busy = true
     PerformHttpRequest(LogsConfig.Webhook, function(status)
-        if status ~= 429 then table.remove(queue, 1) end
-        SetTimeout(status == 429 and 5000 or 700, function()
-            busy = false
-            pump()
-        end)
+        busy = false
+        if status == 429 then
+            after = os.time() + 5
+            return
+        end
+        table.remove(queue, 1)
+        pump()
     end, 'POST', queue[1], { ['Content-Type'] = 'application/json' })
 end
 
@@ -17,16 +21,16 @@ local known, asking, hasStatic = {}, {}, nil
 function CsLearnId(cid)
     if type(cid) ~= 'string' or known[cid] or asking[cid] or GetResourceState('oxmysql') ~= 'started' then return end
     asking[cid] = true
-    CreateThread(function()
-        pcall(function()
-            local db = exports.oxmysql
-            if hasStatic == nil then
-                hasStatic = db:scalar_async("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'cs_player_ids'") ~= nil
-            end
-            local join = hasStatic and 'LEFT JOIN cs_player_ids s ON s.license = p.license' or ''
-            known[cid] = db:scalar_async(('SELECT %s FROM players p %s WHERE p.citizenid = ?'):format(hasStatic and 'COALESCE(s.id, p.id)' or 'p.id', join), { cid })
+    local function lookup()
+        local join = hasStatic and 'LEFT JOIN cs_player_ids s ON s.license = p.license' or ''
+        exports.oxmysql:scalar(('SELECT %s FROM players p %s WHERE p.citizenid = ?'):format(hasStatic and 'COALESCE(s.id, p.id)' or 'p.id', join), { cid }, function(id)
+            known[cid], asking[cid] = id, nil
         end)
-        asking[cid] = nil
+    end
+    if hasStatic ~= nil then return lookup() end
+    exports.oxmysql:scalar("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'cs_player_ids'", {}, function(found)
+        hasStatic = found ~= nil
+        lookup()
     end)
 end
 
