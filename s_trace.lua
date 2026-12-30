@@ -22,12 +22,14 @@ if plain and not LogsOwnText then
     end
 end
 
-if cfg.Trace == false or not MySQL then
+if cfg.Trace == false then
     function CsRecord() end
     return
 end
 
-MySQL.query([[CREATE TABLE IF NOT EXISTS cs_logs (
+local DB = cfg.Database ~= false and MySQL ~= nil   -- false: only the Discord logs, nothing is stored
+
+if DB then MySQL.query([[CREATE TABLE IF NOT EXISTS cs_logs (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     resource VARCHAR(40) NOT NULL,
@@ -38,7 +40,7 @@ MySQL.query([[CREATE TABLE IF NOT EXISTS cs_logs (
     action VARCHAR(100) NOT NULL,
     data TEXT NULL,
     KEY at_i (at), KEY cid_i (cid, at), KEY license_i (license, at), KEY action_i (action, at)
-)]])
+)]]) end
 
 local buffer, flushed = {}, 0
 local people, seen = {}, {}
@@ -52,8 +54,15 @@ local function framework()
     return core
 end
 
+local cleanup, cleaned = false, 0
+
+-- old rows go away a little every ten minutes, so the table cannot grow past the kept days
 local function flush(force)
     local now = GetGameTimer()
+    if cleanup and now - cleaned > 600000 then
+        cleaned = now
+        if cleanup() then MySQL.query('DELETE FROM cs_logs WHERE at < NOW() - INTERVAL ? DAY LIMIT 50000', { DAYS }) end
+    end
     if #buffer == 0 or (not force and #buffer < 40 and now - flushed < 2000) then return end
     flushed = now
     local rows, values = buffer, {}
@@ -110,6 +119,7 @@ local function pack(args)
 end
 
 local function row(src, action, data)
+    if not DB then return end
     local p = src and who(src)
     buffer[#buffer + 1] = { RES, p and p.cid or '', p and p.license or '', p and p.name or '', src or 0, action:sub(1, 100), data }
 end
@@ -148,7 +158,10 @@ local function request(src, action, ...)
     flush()
 end
 
-local QUIET = { pulse = true, body = true, spot = true, wounds = true }
+-- signals the client sends by itself (timers, positions, refreshes): not something the player did
+local QUIET = { pulse = true, body = true, spot = true, wounds = true, unit = true, tick = true,
+    refreshSuggestions = true, requestAccessRefresh = true }
+local function automatic(name) return QUIET[name:match('([^:]+)$')] == true end
 local listening, mine = {}, { [RES] = true }
 if RES == 'cs-garaje' then mine['qb-garages'] = true end
 
@@ -161,7 +174,7 @@ local function listen(name)
     listening[name] = true
     local prefix, rest = norm(name):match('^([^:]+):(.+)$')
     if prefix and prefix:sub(1, 3) == 'cs-' then mine[prefix] = true end
-    if rest and QUIET[rest] then
+    if rest and automatic(name) then
         register(name, function() flush() end)
         return
     end
@@ -194,7 +207,7 @@ register('QBCore:Server:TriggerCallback', function(name, ...)
     local src = tonumber(source)
     if not src or src <= 0 or type(name) ~= 'string' then return end
     local prefix = norm(name):match('^([^:]+):')
-    if prefix and mine[prefix] then
+    if prefix and mine[prefix] and not automatic(name) then
         local ok, err = pcall(request, src, name, ...)
         if not ok then print(('[%s] trace: %s'):format(RES, err)) end
     end
@@ -210,7 +223,7 @@ local function owner()
     return current == RES
 end
 
-if owner() then MySQL.query('DELETE FROM cs_logs WHERE at < NOW() - INTERVAL ? DAY LIMIT 100000', { DAYS }) end
+if DB then cleanup = owner end
 
 AddEventHandler('QBCore:Server:OnMoneyChange', function(target, kind, amount, operation, reason)
     if not owner() then return end
@@ -241,14 +254,18 @@ end)
 
 -- server console or an admin with the ace command.cslogs:  cslogs <static id> [how many]
 RegisterCommand('cslogs', function(source, args)
-    if not owner() then return end
+    if not DB or not owner() then return end
     local id, limit = tonumber(args[1]), math.min(tonumber(args[2]) or 30, 200)
     if not id then return print('cslogs <static id> [how many]') end
-    MySQL.query("SELECT DATE_FORMAT(at, '%d.%m %H:%i:%s') AS t, resource, action, data FROM cs_logs WHERE cid = (SELECT citizenid FROM players WHERE id = ?) ORDER BY id DESC LIMIT ?", { id, limit }, function(rows)
-        for i = #(rows or {}), 1, -1 do
-            local r = rows[i]
-            local line = ('%s  %s  %s  %s'):format(r.t, r.resource, r.action, r.data or '')
-            if source == 0 then print(line) else TriggerClientEvent('chat:addMessage', source, { args = { 'LOG', line } }) end
-        end
+    MySQL.query("SHOW TABLES LIKE 'cs_player_ids'", {}, function(found)
+        local players = (found and found[1]) and 'SELECT p.citizenid FROM players p LEFT JOIN cs_player_ids s ON s.license = p.license WHERE COALESCE(s.id, p.id) = ?'
+            or 'SELECT citizenid FROM players WHERE id = ?'
+        MySQL.query("SELECT DATE_FORMAT(at, '%d.%m %H:%i:%s') AS t, resource, action, data FROM cs_logs WHERE cid IN (" .. players .. ") ORDER BY id DESC LIMIT " .. math.floor(limit), { id }, function(rows)
+            for i = #(rows or {}), 1, -1 do
+                local r = rows[i]
+                local line = ('%s  %s  %s  %s'):format(r.t, r.resource, r.action, r.data or '')
+                if source == 0 then print(line) else TriggerClientEvent('chat:addMessage', source, { args = { 'LOG', line } }) end
+            end
+        end)
     end)
 end, true)
